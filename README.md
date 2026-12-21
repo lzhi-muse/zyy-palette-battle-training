@@ -25,15 +25,25 @@ public ladder. Bot page: https://battle.training/bots/zyy-palette
   centre when no enemy is visible; third hull takes the best flank objective first,
   then rejoins the squad.
 
-- v5 (current): conditional objective holding — once the centre is held, the main
+- v5: conditional objective holding — once the centre is held, the main
   force stays on it instead of leaving to chase a flank (the v4 bug that drew a set
   it had won on kills: centre left empty while an enemy APC farmed a flank), and the
   third hull guards the nearest flank. Unconditional holding tested worse and was
   dropped; when the centre is not held, v5 plays the v4 logic.
 
+- v7 (current): roles bound persistently by unit id (no role loss when a hull
+  dies); flank allocation includes an already-held flank and stays sticky once
+  the centre is held, so the flank hull stops abandoning its objective; escape
+  probes all 16 directions scored by distance-field gradient, clearance and
+  openness, ends on >2 tiles of displacement, and blacklists the blocking tile
+  after 300 ticks without progress. (A v6 tactics variant tested inconclusive
+  and was skipped.)
+
 Local test (official simulator, Season 3 rules, vs the four house bots, both sides):
-v5 92.8% win rate over 400 games, versus 92.3% for v4 in the same test; head-to-head
-v5 beat v4 107-73-20 over 200 games.
+v7 94.5% win rate over 400 games (second seed set 94.0%), versus 92.8% / 90.8%
+for v5 in the same tests; head-to-head v7 vs v5 was 98-100-2 over 200 games.
+Replaying the live seed that exposed the flank bug, the third hull's blocked
+ticks fell 326 to 29 and its time inside objectives rose 67.3% to 89.7%.
 
 ## Try it
 
