@@ -1,56 +1,43 @@
-// zyy-palette v7 (LOCAL ONLY - not uploaded; v5 is live, v6 unverified and NOT included)
-// v7 vs v5, three targeted bug fixes (scoped by local evidence, see below):
-//  1. roles bound persistently to unit id (assigned once by sorted id), not alive-list index;
-//     if the flank hull dies the highest-id survivor is promoted once. With 2 survivors the
-//     split is preserved when centre is held (1 centre / 1 flank); unconditional 2-hull split
-//     tested catastrophically worse (h2h 38%) because centre weight 4 beats flank 1-2, so
-//     when centre is open both survivors fight for centre instead.
-//  2. flank allocation includes already-held flanks and is sticky in the centre-held phase:
-//     the flank hull returns to / stays on its held flank instead of leaving it for a nearer
-//     unheld one. Permanent flank defence with 3 alive also tested much worse (bench 91.5%,
-//     h2h 36%): roaming to the far flank / helping centre while centre is open is kept.
-//  3. escape: probe all 16 directions scored by distance-field gradient + passability +
-//     hull-width clearance + open ground at probe end + separation, drive (fwd or reverse)
-//     toward the best heading until displaced >2 tiles (max 55 ticks, re-probe if still
-//     blocked); long no-progress (300 ticks) blacklists the tile ahead (cost penalty) and
-//     recomputes the distance fields.
-//  - local: bench400 house v5 92.8% -> v7 94.5%; bench2-400 v5 90.8% -> v7 94.0%;
-//    h2h200 v7 vs v5 98-100-2 (tie). Live seed 1421075125 counterfactual (opponent orders
-//    replayed): third hull game1 blocked 326 -> 29, x-reversals 35 -> 8, in-objective
-//    67.3% -> 89.7% of alive ticks.
-// v5 vs v4, from v4 first live set replay audit (2026-12-22 00:24, baz-combined-arms, 1-1):
-//  - squad goal excluded held objectives: once centre was held, main hulls abandoned it to
-//    chase a flank, centre went empty, goal flipped back. Game 1 centre held only 1852/4800
-//    ticks despite killing 3 of 4 enemies; enemy APC on flank scores 2x capture = 2/tick vs
-//    our ~1.85/tick, lost 7907-8896. Third hull captured flank (held 472 ticks) then left
-//    and wandered (439-tile path, 0 shots).
-//  - fix (conditional, unconditional defend tested much worse vs house bots): only when the
-//    heaviest objective is held by us, main hulls defend it and third hull goes/stays on the
-//    nearest flank; otherwise v4 roaming logic unchanged.
-//  - local: bench400 house v4 92.3% -> v5 92.8%; h2h200 v5 vs v4 107-73-20 (53.5%).
-// v4 vs v3, from v3 first live set replay audit (2026-12-21 23:55, ledger-apex):
-//  - stuck detection false-fired: hist included the canMove=false deployment window, so every
-//    unit escaped at tick 40; the forest-spawn unit then looped escape->slow turn->escape and
-//    never left spawn in either game (~56% of ticks reversing/spinning). Fix: hist only while
-//    canMove, grace period, longer window, escape cooldown, no escape while holding an objective.
-//  - centre contested with no contact (forest LOS): v3 shuffled/spun on the west edge for 4800
-//    ticks, 0-0 draw, zero shots. Fix: hold still when we own the objective; when contested and
-//    no contact, push across the centre toward the enemy side to force contact/clear the contest.
-//  - all 3 hulls went to one objective; flanks (score from tick 0, centre opens tick 500) were
-//    ignored. Fix: third hull takes the best flank objective until it is held, then rejoins.
-// Fixes vs v2, which had no pathfinding: greedy heading + single-point probe 2.5 tiles ahead,
-// all 3 MBTs driving at the exact same objective point (unit-collision deadlock), a memoryless
-// "reverse + steer full right" blocked handler that ping-pongs, no stuck detection, and no
-// handling of finite MBT ammo (18 rounds in s3: after that v2 just sits there with a dead gun).
-// v3: Dijkstra distance fields from every objective + own spawn computed in hello() (terrain-cost
-// aware, clearance penalty next to impassable tiles), gradient-following movement with friendly
-// separation and per-unit formation offsets, stuck detection with timed escape manoeuvre,
-// squad-level sticky objective + shared focus target, ammo resupply trips, friendly-fire hold.
-
+// zyy-palette v8 (LOCAL ONLY - not uploaded; v7 is live)
+// v8 vs v7, two residual bug fixes:
+//  1. sticky/holding generalised to ANY held objective. v7 only stickied the centre:
+//     squad goal and flank allocation both EXCLUDED held objectives, so in urban rules
+//     (centre weight 1, flank pair weight 3+3) a hull that captured a weight-3 point was
+//     immediately reassigned to the other weight-3 point, vacated it (owner -> empty),
+//     the goal flipped back, and it re-entered: ~150-tick in/out cycles all game
+//     (local urban seed 2027808452 vs holder: 71 objective transitions, 32 flip-flops,
+//     lost on points while killing 3 of 4 enemies). v8 assigns objectives once and
+//     stickily: main hulls -> heaviest objective, tie-break NEAREST to spawn (urban:
+//     defend the near weight-3 point); flank hull -> heaviest other objective, tie-break
+//     FARTHEST from spawn when its weight >= main weight (urban: grab/contest the far
+//     weight-3 point), otherwise best weight/distance flank (s3). Held objectives are
+//     never excluded from assignment, so capturing a point never flips the goal away
+//     from it. The flank hull only leaves a held flank to help main when main is
+//     strictly heavier and not held (s3 centre 4 > flank 1-2, v7 roaming preserved),
+//     and that help phase is sticky until main is held, so it cannot turn back midway
+//     when the vacated flank flips to empty. Any sole occupant of a held objective
+//     whose weight >= its assigned objective also holds still instead of leaving.
+//  2. inFight timeout. v7 froze in place while a contact was within 0.75x gun range,
+//     even with a building between hull and target: shots into the wall, zero damage,
+//     never moved (urban ammo is infinite, so it never even went to resupply). v8 tracks
+//     shots fired and focus-target hp: >=3 shots with no hp drop for 160 ticks, or
+//     420 ticks in fight with no hp drop for 300, breaks inFight for 240 ticks and
+//     resumes movement (to the assigned objective, or to a reposition point inside it
+//     if already holding, to change the firing angle). Weapons stay free during the
+//  - local validation (house bots, both sides): s3 bench400 v7 94.5% -> v8 96.8%,
+//    transitions/game 12.0 -> 5.9, flip-flops/game 3.92 -> 0.65; urban (armor-preview
+//    rules) bench400 v7 87.5% -> v8 95.8%, transitions 15.3 -> 4.3, flip-flops
+//    5.36 -> 0.24. Second seed set 200 games each: s3 99.0%, urban 96.5%.
+//    Head-to-head v8 vs v7 100 games each ruleset: s3 55-41-4, urban 55-42-3.
+//    Worst urban repro seeds: 3485492253 transitions 149 -> 11, flip-flops 71 -> 1;
+//    2027808452 transitions 71 -> 8, flip-flops 32 -> 0.
+//     break; only the movement freeze is lifted. Movement heading fan also widened
+//     from +-90 deg to full circle so gradient routing around obstacles cannot circle
+//     at an objective edge (s3 seed 1401181143 transitions 47 -> 7).
 const FP = 65536;
 const FULL = 4096;
 
-let rules, map, side, hill, spawn, spawnTile, objPoints, fields, unitState, stickyGoal, stickyFlank, costGrid, blacklist, lastFieldRecompute;
+let rules, map, side, hill, spawn, spawnTile, objPoints, fields, unitState, flankPhase, mainBadSince, mainHeldSince, costGrid, blacklist, lastFieldRecompute;
 
 function dist(ax, ay, bx, by) { return Math.hypot(bx - ax, by - ay); }
 function angleTo(ax, ay, bx, by) { return Math.round((Math.atan2(by - ay, bx - ax) / (2 * Math.PI)) * FULL) & (FULL - 1); }
@@ -162,7 +149,7 @@ globalThis.controller = {
     spawnTile = [sp[0], sp[1]];
     objPoints = (h.objectives || []).map(o => [o.x, o.y]);
     recomputeFields();
-    unitState = new Map(); stickyGoal = -1; stickyFlank = -1;
+    unitState = new Map(); flankPhase = "flank"; mainBadSince = -1; mainHeldSince = -1;
     blacklist = new Set(); lastFieldRecompute = -9999;
   },
 
@@ -172,28 +159,59 @@ globalThis.controller = {
     const cx = alive.reduce((s, u) => s + u.x, 0) / alive.length;
     const cy = alive.reduce((s, u) => s + u.y, 0) / alive.length;
 
-    // squad objective: sticky, weight over path distance; drop it once we hold it and another is open
+    // v8 sticky objective assignment, computed from static weights + spawn distance only,
+    // NEVER excluding held objectives: capturing a point must not flip the goal away from
+    // it (that exclusion was the urban in/out flip-flop). Main hulls defend the heaviest
+    // objective, tie-break nearest to spawn (urban equal weight-3 pair: near point).
+    // Flank hull takes the heaviest other objective; when its weight >= main weight the
+    // tie-break is farthest from spawn (urban: grab/contest the far weight-3 point),
+    // otherwise best weight/distance from spawn (s3 flank).
     const objs = o.objectives || [];
-    let goalIdx = -1, goalScore = -1;
-    objs.forEach((ob, i) => {
-      if (ob.owner === side && ob.state === "held") return;
-      const d = fieldAt(fields.objectives[i], cx, cy);
-      const s = ob.weight / (1 + (isFinite(d) ? d : 200));
-      if (s > goalScore) { goalScore = s; goalIdx = i; }
-    });
-    if (stickyGoal >= 0 && objs[stickyGoal] && !(objs[stickyGoal].owner === side && objs[stickyGoal].state === "held")
-        && goalIdx >= 0 && goalScore < 1.6 * (objs[stickyGoal].weight / (1 + Math.min(200, fieldAt(fields.objectives[stickyGoal], cx, cy))))) {
-      goalIdx = stickyGoal; // don't flip-flop between objectives on small score changes
+    let mainIdx = -1, flankIdx = -1;
+    if (objs.length) {
+      let bestKey = null;
+      objs.forEach((ob, i) => {
+        const d = fieldAt(fields.objectives[i], spawn[0], spawn[1]);
+        const key = [ob.weight, -(isFinite(d) ? d : 999)];
+        if (!bestKey || key[0] > bestKey[0] || (key[0] === bestKey[0] && key[1] > bestKey[1])) { bestKey = key; mainIdx = i; }
+      });
+      let flankKey = null;
+      objs.forEach((ob, i) => {
+        if (i === mainIdx) return;
+        const d = fieldAt(fields.objectives[i], spawn[0], spawn[1]);
+        const dd = isFinite(d) ? d : 999;
+        // equal-or-heavier flank (urban): far point. Lighter flank (s3): near/best value.
+        const key = ob.weight >= objs[mainIdx].weight ? [ob.weight, dd] : [ob.weight / (1 + dd), 0];
+        if (!flankKey || key[0] > flankKey[0] || (key[0] === flankKey[0] && key[1] > flankKey[1])) { flankKey = key; flankIdx = i; }
+      });
     }
-    stickyGoal = goalIdx;
-    // all objectives held: defend the heaviest one instead of wandering to map centre
-    let defendIdx = -1;
-    if (goalIdx < 0 && objs.length) { defendIdx = objs.reduce((b, ob, i) => ob.weight > objs[b].weight ? i : b, 0); }
+    const goalIdx = mainIdx;
+    const defendIdx = mainIdx;
+    const heldByUs = i => i >= 0 && objs[i] && objs[i].owner === side && objs[i].state === "held";
+    const mainHeld = heldByUs(mainIdx), flankHeld = heldByUs(flankIdx);
+    // Flank help phase (s3 only, main strictly heavier): leave a held flank to help main,
+    // sticky until main is held so the vacated flank flipping to empty cannot turn the
+    // hull back midway. Equal-weight urban: never leave the far point for the near one.
+    // Hysteresis: main state flickers held/contested as enemies step in/out of the
+    // circle; without sustained-state gates the flank hull ping-pongs between flank
+    // and main, arriving at neither (s3 seed 1401181143: 20 flip-flops). Enter help
+    // only after main is contested/enemy-held for 100 ticks; leave help only after
+    // main is held for 200 ticks.
+    const mainBad = mainIdx >= 0 && !mainHeld
+      && (objs[mainIdx].state === "contested" || (objs[mainIdx].owner !== null && objs[mainIdx].owner !== side));
+    if (mainBad) { if (mainBadSince < 0) mainBadSince = o.tick; } else mainBadSince = -1;
+    if (mainHeld) { if (mainHeldSince < 0) mainHeldSince = o.tick; } else mainHeldSince = -1;
+    if (flankPhase === "flank" && flankHeld && flankIdx >= 0
+        && objs[mainIdx].weight > objs[flankIdx].weight
+        && mainBadSince >= 0 && o.tick - mainBadSince >= 100) flankPhase = "help";
+    else if (flankPhase === "help" && (flankIdx < 0
+        || (mainHeldSince >= 0 && o.tick - mainHeldSince >= 200))) flankPhase = "flank";
+
     // v7 roles: bound persistently to unit id, assigned once (sorted ids: last = flank),
     // never derived from alive-list index. If the flank hull dies, promote the highest-id
-    // survivor once, so 2 survivors still split 1 centre / 1 flank.
+    // survivor once, so 2 survivors still split 1 main / 1 flank.
     for (const u of alive) if (!unitState.has(u.id))
-      unitState.set(u.id, { hist: [], escapeUntil: -1, escapeHeading: -1, blockedRun: 0, escapeCooldownUntil: -1, role: null, progress: null });
+      unitState.set(u.id, { hist: [], escapeUntil: -1, escapeHeading: -1, blockedRun: 0, escapeCooldownUntil: -1, role: null, progress: null, fight: null });
     if (alive.some(u => unitState.get(u.id).role === null) && ![...unitState.values()].some(st => st.role)) {
       const ids = alive.map(u => u.id).sort((a, b) => a - b);
       ids.forEach((id, k) => { unitState.get(id).role = k === ids.length - 1 && ids.length >= 2 ? "flank" : "main"; });
@@ -203,31 +221,6 @@ globalThis.controller = {
       const promote = alive.reduce((b, u) => u.id > b.id ? u : b, alive[0]);
       unitState.get(promote.id).role = "flank";
     }
-
-    let centreIdx = -1;
-    if (objs.length) centreIdx = objs.reduce((b, ob, i) => ob.weight > objs[b].weight ? i : b, 0);
-    const centreHeld = centreIdx >= 0 && objs[centreIdx].owner === side && objs[centreIdx].state === "held";
-    if (centreHeld) { goalIdx = centreIdx; stickyGoal = centreIdx; }
-
-    // v7 flank allocation: v5 roaming while centre is open (capture flanks, then help centre),
-    // but allocation includes already-held flanks and is sticky once centre is held: the flank
-    // hull returns to / stays on its held flank instead of leaving it for a nearer unheld one.
-    let flankIdx = -1, flankScore = -1;
-    objs.forEach((ob, i) => {
-      if (i === goalIdx || (ob.owner === side && ob.state === "held")) return;
-      const d = fieldAt(fields.objectives[i], cx, cy);
-      const sc = ob.weight / (1 + (isFinite(d) ? d : 200));
-      if (sc > flankScore) { flankScore = sc; flankIdx = i; }
-    });
-    if (centreHeld) {
-      if (stickyFlank >= 0 && stickyFlank !== centreIdx && objs[stickyFlank] && objs[stickyFlank].owner === side && objs[stickyFlank].state === "held")
-        flankIdx = stickyFlank;
-      else {
-        let bestD = Infinity;
-        objs.forEach((ob, i) => { if (i === centreIdx) return; const d = fieldAt(fields.objectives[i], spawn[0], spawn[1]); if (d < bestD) { bestD = d; flankIdx = i; } });
-      }
-    }
-    if (flankIdx >= 0) stickyFlank = flankIdx;
 
     // shared focus target: weakest contact any of us can shoot, else nearest to squad centre
     let focus = null, focusScore = Infinity;
@@ -255,25 +248,76 @@ globalThis.controller = {
 
       // --- decide movement goal ---
       const outOfAmmo = u.ammo === 0;
-      const inFight = target && best < spec.gun.maxRange * 0.75 && u.kind !== "scout" && !outOfAmmo;
+      // assigned objective (v8 sticky): flank hull to flankIdx in flank phase, subject to
+      // survivor split rules; everyone else to mainIdx. Split is preserved with 2 alive
+      // when main is held (s3) or flank weight >= main weight (urban equal points).
+      const splitOk = alive.length >= 3 || mainHeld || flankHeld
+        || (flankIdx >= 0 && objs[flankIdx].weight >= objs[mainIdx].weight);
+      const myIdx = (st.role === "flank" && flankIdx >= 0 && flankPhase === "flank" && alive.length >= 2 && splitOk)
+        ? flankIdx : goalIdx;
+      st.myIdx = myIdx;
+      // v8 inFight timeout: track shots + focus hp; long zero-damage freeze (e.g. firing
+      // into a building) breaks the movement freeze for 240 ticks. Weapons stay free.
+      const inFightRaw = target && best < spec.gun.maxRange * 0.75 && u.kind !== "scout" && !outOfAmmo;
+      if (target) {
+        if (!st.fight || st.fight.targetId !== target.id || o.tick - st.fight.lastSeen > 60)
+          st.fight = { targetId: target.id, since: o.tick, lastSeen: o.tick, lastHp: target.hpFrac,
+                       lastDamageTick: o.tick, shots: 0, breakUntil: -1, breaks: 0, reposPoint: null };
+        const f = st.fight;
+        if (target.hpFrac < f.lastHp) { f.lastDamageTick = o.tick; f.shots = 0; f.since = o.tick; }
+        f.lastHp = Math.min(f.lastHp, target.hpFrac);
+        f.lastSeen = o.tick;
+        if (inFightRaw && o.tick > f.breakUntil
+            && ((f.shots >= 3 && o.tick - f.lastDamageTick >= 160)
+                || (o.tick - f.since >= 420 && o.tick - f.lastDamageTick >= 300))) {
+          f.breakUntil = o.tick + 240; f.breaks++;
+          f.shots = 0; f.since = o.tick; f.lastDamageTick = o.tick;
+          // reposition point: if already inside the assigned objective, shift across it
+          // (perpendicular to the target bearing) to change the firing angle without
+          // leaving the circle; otherwise movement to the objective is the reposition.
+          f.reposPoint = null;
+          const ob = myIdx >= 0 ? objs[myIdx] : null;
+          if (ob && dist(u.x, u.y, ob.x, ob.y) < (ob.radius || FP * 5)) {
+            const dir = Math.atan2(target.y - u.y, target.x - u.x) + (f.breaks % 2 ? Math.PI / 2 : -Math.PI / 2);
+            const rr = (ob.radius || FP * 5) * 0.55;
+            f.reposPoint = [Math.round(ob.x + Math.cos(dir) * rr), Math.round(ob.y + Math.sin(dir) * rr)];
+          }
+        }
+      } else if (st.fight && o.tick - st.fight.lastSeen > 60) st.fight = null;
+      const fightBreak = !!(st.fight && o.tick <= st.fight.breakUntil);
+      const inFight = inFightRaw && !fightBreak;
       let field = null, goalPoint = null;
       if (outOfAmmo) { field = fields.spawn; goalPoint = spawn; }
       else if (!inFight) {
-        const myIdx = (st.role === "flank" && flankIdx >= 0 && (alive.length >= 3 || centreHeld || (objs[flankIdx].owner === side && objs[flankIdx].state === "held"))) ? flankIdx : goalIdx; st.myIdx = myIdx;
         if (myIdx >= 0) { field = fields.objectives[myIdx]; goalPoint = [objs[myIdx].x, objs[myIdx].y]; }
         else if (defendIdx >= 0) { field = fields.objectives[defendIdx]; goalPoint = [objs[defendIdx].x, objs[defendIdx].y]; }
         else { field = fields.hill; goalPoint = hill; }
+        if (fightBreak && st.fight.reposPoint) goalPoint = st.fight.reposPoint;
       }
       if (u.kind === "artillery") { field = null; goalPoint = target && best < spec.gun.minRange * 1.5 ? [u.x * 2 - target.x, u.y * 2 - target.y] : null; }
 
       // formation offset so the three hulls don't converge on one point and deadlock
       const slotAng = ((u.id % 3) / 3) * 2 * Math.PI + (side ? Math.PI : 0);
-      const slotR = goalPoint && dist(u.x, u.y, goalPoint[0], goalPoint[1]) < FP * 14 ? FP * 3.2 : FP * 1.6;
+      const goalHeld = myIdx >= 0 && heldByUs(myIdx) && !fightBreak;
+      const slotR = fightBreak && st.fight.reposPoint ? 0
+        : goalPoint && dist(u.x, u.y, goalPoint[0], goalPoint[1]) < FP * 14 ? FP * (goalHeld ? 2.2 : 3.2) : FP * 1.6;
 
-      // holding: inside our objective radius and we own it -> sit still (accuracy, no jitter)
+      // holding (v8, any held objective): inside our assigned objective and we own it ->
+      // sit still (accuracy, no jitter, no in/out). Also: sole friendly occupant of ANY
+      // held objective at least as heavy as the assigned one holds instead of leaving it
+      // to flip empty. Fight-break reposition overrides holding.
       const myObj = (st.myIdx >= 0 && objs[st.myIdx]) ? objs[st.myIdx] : null;
-      const inMyObj = myObj && dist(u.x, u.y, myObj.x, myObj.y) < (myObj.radius || FP * 5) * 0.85;
-      const holding = inMyObj && myObj.owner === side && myObj.state === "held" && !outOfAmmo;
+      const inMyObj = myObj && dist(u.x, u.y, myObj.x, myObj.y) < (myObj.radius || FP * 5) * 0.9;
+      let holding = inMyObj && myObj.owner === side && myObj.state === "held" && !outOfAmmo && !fightBreak;
+      if (!holding && !outOfAmmo && !fightBreak) {
+        for (let i = 0; i < objs.length; i++) {
+          const ob = objs[i];
+          if (!heldByUs(i) || ob.weight < (myObj ? myObj.weight : 0)) continue;
+          if (dist(u.x, u.y, ob.x, ob.y) >= (ob.radius || FP * 5) * 0.9) continue;
+          const othersInside = alive.some(v => v.id !== u.id && dist(v.x, v.y, ob.x, ob.y) < (ob.radius || FP * 5));
+          if (!othersInside) { holding = true; break; }
+        }
+      }
       // contested but no contact (forest LOS stalemate): push across centre toward enemy side
       if (inMyObj && myObj.state === "contested" && !target && !outOfAmmo && field) {
         goalPoint = [myObj.x + (side === 0 ? FP * 4 : -FP * 4), myObj.y];
@@ -341,12 +385,15 @@ globalThis.controller = {
         if (!nearGoal) {
           const want0 = angleTo(u.x, u.y, gx, gy);
           let want = want0, bestScore = Infinity;
-          for (let k = -8; k <= 8; k++) {
-            const a = (want0 + k * 128) & (FULL - 1); // fan +-90 deg in 11.25 deg steps
+          for (let k = -16; k <= 16; k++) {
+            const a = (want0 + k * 128) & (FULL - 1); // v8: full-circle fan in 11.25 deg steps.
+            // v7's +-90 deg fan could not follow the distance-field gradient when the
+            // route around an obstacle bends behind the hull: it circled at the objective
+            // edge for thousands of ticks (s3 seed 1401181143: 47 transitions).
             const rad = (a / FULL) * 2 * Math.PI;
             const px = u.x + Math.cos(rad) * FP * 3, py = u.y + Math.sin(rad) * FP * 3;
             if (!passable(px, py) || !passable(u.x + Math.cos(rad) * FP * 1.5, u.y + Math.sin(rad) * FP * 1.5)) continue;
-            let score = fieldAt(field, px, py) + Math.abs(k) * 0.35;
+            let score = (fightBreak && st.fight.reposPoint ? 0 : fieldAt(field, px, py)) + Math.abs(k) * 0.35;
             // friendly separation: don't steer into a squadmate
             for (const v of alive) {
               if (v.id === u.id) continue;
@@ -369,7 +416,7 @@ globalThis.controller = {
       // --- weapons ---
       if (target && !outOfAmmo) {
         if (spec.gun.mode === "none") {
-          if (spec.secondary && u.reload2 === 0 && best <= spec.secondary.maxRange) order.fire = true;
+          if (spec.secondary && u.reload2 === 0 && best <= spec.secondary.maxRange) { order.fire = true; if (st.fight) st.fight.shots++; }
         } else if (spec.gun.mode === "direct") {
           order.aimAt = aim;
           const aimed = Math.abs(angDiff(u.turret, angleTo(u.x, u.y, aim[0], aim[1]))) <= spec.gun.aimTolerance;
@@ -382,9 +429,9 @@ globalThis.controller = {
             const t = (vx * tx + vy * ty) / t2;
             if (t > 0.05 && t < 0.95 && Math.hypot(vx - tx * t, vy - ty * t) < FP * 1.1) { laneBlocked = true; break; }
           }
-          if (u.reload === 0 && aimed && best <= spec.gun.maxRange && !laneBlocked) order.fire = true;
+          if (u.reload === 0 && aimed && best <= spec.gun.maxRange && !laneBlocked) { order.fire = true; if (st.fight) st.fight.shots++; }
         } else if (u.reload === 0 && best >= spec.gun.minRange && best <= spec.gun.maxRange) {
-          order.fire = [target.x, target.y];
+          order.fire = [target.x, target.y]; if (st.fight) st.fight.shots++;
         }
       }
       units.push(order);
