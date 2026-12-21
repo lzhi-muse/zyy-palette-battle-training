@@ -13,12 +13,15 @@ public ladder. Bot page: https://battle.training/bots/zyy-palette
 - Draft: three MBTs (12 points) — heavy armor and 45-damage guns over scouts.
 - Focus fire: every tank shoots the weakest visible enemy in range instead of its nearest.
 - Lead aiming: shots are led by the target's velocity and shell flight time.
-- Objective play: drives to the most valuable control point it does not hold, steering
-  around terrain the rules say a hull cannot enter.
+- Objective play: drives to the most valuable control point it does not hold.
+- v3 (current): Dijkstra distance fields per objective for pathfinding around rivers,
+  buildings and rocks; formation slots + friendly separation so the three MBTs stop
+  deadlocking each other; stuck detection with timed escape; squad-sticky objective
+  and shared focus target; returns to spawn to resupply when out of ammo;
+  friendly-fire lane hold.
 
-Local test (official simulator, Season 3 rules, 80 games vs the four house bots):
-52.5% win rate (brawler 9-11, holder 8-12, random 13-7, hunter 12-8), versus 36.3%
-for the unmodified starter in the same test.
+Local test (official simulator, Season 3 rules, 200 games vs the four house bots,
+both sides): v3 88.0% win rate (176-24-0), versus 47.5% for v2 in the same test.
 
 ## Try it
 
