@@ -1,4 +1,14 @@
-// zyy-palette v3 (STANDBY - do not upload until the v2 100-set promotedby count is done)
+// zyy-palette v4 (LOCAL ONLY - not uploaded; v3 is live)
+// v4 vs v3, from v3 first live set replay audit (2026-12-21 23:55, ledger-apex):
+//  - stuck detection false-fired: hist included the canMove=false deployment window, so every
+//    unit escaped at tick 40; the forest-spawn unit then looped escape->slow turn->escape and
+//    never left spawn in either game (~56% of ticks reversing/spinning). Fix: hist only while
+//    canMove, grace period, longer window, escape cooldown, no escape while holding an objective.
+//  - centre contested with no contact (forest LOS): v3 shuffled/spun on the west edge for 4800
+//    ticks, 0-0 draw, zero shots. Fix: hold still when we own the objective; when contested and
+//    no contact, push across the centre toward the enemy side to force contact/clear the contest.
+//  - all 3 hulls went to one objective; flanks (score from tick 0, centre opens tick 500) were
+//    ignored. Fix: third hull takes the best flank objective until it is held, then rejoins.
 // Fixes vs v2, which had no pathfinding: greedy heading + single-point probe 2.5 tiles ahead,
 // all 3 MBTs driving at the exact same objective point (unit-collision deadlock), a memoryless
 // "reverse + steer full right" blocked handler that ping-pongs, no stuck detection, and no
@@ -106,6 +116,14 @@ globalThis.controller = {
     // all objectives held: defend the heaviest one instead of wandering to map centre
     let defendIdx = -1;
     if (goalIdx < 0 && objs.length) { defendIdx = objs.reduce((b, ob, i) => ob.weight > objs[b].weight ? i : b, 0); }
+    // flank objective for the third hull: best non-squad-goal objective we don't already hold
+    let flankIdx = -1, flankScore = -1;
+    objs.forEach((ob, i) => {
+      if (i === goalIdx || (ob.owner === side && ob.state === "held")) return;
+      const d = fieldAt(fields.objectives[i], cx, cy);
+      const sc = ob.weight / (1 + (isFinite(d) ? d : 200));
+      if (sc > flankScore) { flankScore = sc; flankIdx = i; }
+    });
 
     // shared focus target: weakest contact any of us can shoot, else nearest to squad centre
     let focus = null, focusScore = Infinity;
@@ -120,7 +138,7 @@ globalThis.controller = {
       const spec = rules.units[u.kind];
       const order = { id: u.id };
       let st = unitState.get(u.id);
-      if (!st) { st = { hist: [], escapeUntil: -1, escapeDir: 1, blockedRun: 0 }; unitState.set(u.id, st); }
+      if (!st) { st = { hist: [], escapeUntil: -1, escapeDir: 1, blockedRun: 0, escapeCooldownUntil: -1 }; unitState.set(u.id, st); }
 
       const target = focus;
       const best = target ? dist(u.x, u.y, target.x, target.y) : Infinity;
@@ -137,29 +155,43 @@ globalThis.controller = {
       let field = null, goalPoint = null;
       if (outOfAmmo) { field = fields.spawn; goalPoint = spawn; }
       else if (!inFight) {
-        if (goalIdx >= 0) { field = fields.objectives[goalIdx]; goalPoint = [objs[goalIdx].x, objs[goalIdx].y]; }
+        const myIdx = (idx === 2 && flankIdx >= 0 && alive.length >= 3) ? flankIdx : goalIdx; st.myIdx = myIdx;
+        if (myIdx >= 0) { field = fields.objectives[myIdx]; goalPoint = [objs[myIdx].x, objs[myIdx].y]; }
         else if (defendIdx >= 0) { field = fields.objectives[defendIdx]; goalPoint = [objs[defendIdx].x, objs[defendIdx].y]; }
         else { field = fields.hill; goalPoint = hill; }
       }
       if (u.kind === "artillery") { field = null; goalPoint = target && best < spec.gun.minRange * 1.5 ? [u.x * 2 - target.x, u.y * 2 - target.y] : null; }
 
       // formation offset so the three hulls don't converge on one point and deadlock
-      const slotAng = (idx / Math.max(1, alive.length)) * 2 * Math.PI + (side ? Math.PI : 0);
+      const slotAng = ((u.id % 3) / 3) * 2 * Math.PI + (side ? Math.PI : 0);
       const slotR = goalPoint && dist(u.x, u.y, goalPoint[0], goalPoint[1]) < FP * 14 ? FP * 3.2 : FP * 1.6;
 
-      // stuck detection: intended to move but barely displaced over the last 2 s
-      st.hist.push([o.tick, u.x, u.y]); if (st.hist.length > 45) st.hist.shift();
-      const old = st.hist[0];
-      const wantsMove = !!field && o.canMove && !inFight;
-      if (wantsMove && o.tick - old[0] >= 40 && dist(u.x, u.y, old[1], old[2]) < FP * 0.5 && o.tick > st.escapeUntil) {
-        st.escapeUntil = o.tick + 22; st.escapeDir = -st.escapeDir; st.hist.length = 0;
+      // holding: inside our objective radius and we own it -> sit still (accuracy, no jitter)
+      const myObj = (st.myIdx >= 0 && objs[st.myIdx]) ? objs[st.myIdx] : null;
+      const inMyObj = myObj && dist(u.x, u.y, myObj.x, myObj.y) < (myObj.radius || FP * 5) * 0.85;
+      const holding = inMyObj && myObj.owner === side && myObj.state === "held" && !outOfAmmo;
+      // contested but no contact (forest LOS stalemate): push across centre toward enemy side
+      if (inMyObj && myObj.state === "contested" && !target && !outOfAmmo && field) {
+        goalPoint = [myObj.x + (side === 0 ? FP * 4 : -FP * 4), myObj.y];
+      }
+      // stuck detection: hist only while canMove (deployment window caused tick-40 false escape
+      // for every unit in v3's first live set); grace + cooldown stop the escape loop that kept
+      // the forest-spawn hull spinning at spawn for the whole game.
+      if (o.canMove) { st.hist.push([o.tick, u.x, u.y]); if (st.hist.length > 45) st.hist.shift(); }
+      else st.hist.length = 0;
+      const old = st.hist[0] || [o.tick, u.x, u.y];
+      const wantsMove = !!field && o.canMove && !inFight && !holding;
+      const canEscape = wantsMove && o.tick > 120 && o.tick > st.escapeUntil && o.tick > st.escapeCooldownUntil && !inMyObj;
+      if (canEscape && o.tick - old[0] >= 40 && dist(u.x, u.y, old[1], old[2]) < FP * 0.5) {
+        st.escapeUntil = o.tick + 22; st.escapeCooldownUntil = o.tick + 70; st.escapeDir = -st.escapeDir; st.hist.length = 0;
       }
       st.blockedRun = u.blocked ? st.blockedRun + 1 : 0;
-      if (wantsMove && st.blockedRun >= 12 && o.tick > st.escapeUntil) {
-        st.escapeUntil = o.tick + 22; st.escapeDir = -st.escapeDir; st.blockedRun = 0;
+      if (canEscape && st.blockedRun >= 12) {
+        st.escapeUntil = o.tick + 22; st.escapeCooldownUntil = o.tick + 70; st.escapeDir = -st.escapeDir; st.blockedRun = 0;
       }
 
-      if (o.canMove && o.tick <= st.escapeUntil && wantsMove) {
+      if (holding && o.canMove) { order.throttle = 0; order.steer = 0; }
+      else if (o.canMove && o.tick <= st.escapeUntil && wantsMove) {
         // escape: reverse while turning toward the more open side, timed, then resume gradient
         order.throttle = -FP;
         order.steer = st.escapeDir * FP;
