@@ -1,4 +1,14 @@
-// zyy-palette v4 (LOCAL ONLY - not uploaded; v3 is live)
+// zyy-palette v5 (LOCAL ONLY - not uploaded; v4 is live)
+// v5 vs v4, from v4 first live set replay audit (2026-12-22 00:24, baz-combined-arms, 1-1):
+//  - squad goal excluded held objectives: once centre was held, main hulls abandoned it to
+//    chase a flank, centre went empty, goal flipped back. Game 1 centre held only 1852/4800
+//    ticks despite killing 3 of 4 enemies; enemy APC on flank scores 2x capture = 2/tick vs
+//    our ~1.85/tick, lost 7907-8896. Third hull captured flank (held 472 ticks) then left
+//    and wandered (439-tile path, 0 shots).
+//  - fix (conditional, unconditional defend tested much worse vs house bots): only when the
+//    heaviest objective is held by us, main hulls defend it and third hull goes/stays on the
+//    nearest flank; otherwise v4 roaming logic unchanged.
+//  - local: bench400 house v4 92.3% -> v5 92.8%; h2h200 v5 vs v4 107-73-20 (53.5%).
 // v4 vs v3, from v3 first live set replay audit (2026-12-21 23:55, ledger-apex):
 //  - stuck detection false-fired: hist included the canMove=false deployment window, so every
 //    unit escaped at tick 40; the forest-spawn unit then looped escape->slow turn->escape and
@@ -124,6 +134,18 @@ globalThis.controller = {
       const sc = ob.weight / (1 + (isFinite(d) ? d : 200));
       if (sc > flankScore) { flankScore = sc; flankIdx = i; }
     });
+
+    // v5: if heaviest objective is held by us, main hulls defend it instead of abandoning
+    // it to chase a flank (v4 goal excluded held objectives -> centre sat empty, goal flipped).
+    let centreIdx = -1;
+    if (objs.length) centreIdx = objs.reduce((b, ob, i) => ob.weight > objs[b].weight ? i : b, 0);
+    const centreHeld = centreIdx >= 0 && objs[centreIdx].owner === side && objs[centreIdx].state === "held";
+    if (centreHeld) { goalIdx = centreIdx; stickyGoal = centreIdx; }
+    // third hull: while centre is held, go to / stay on nearest flank and defend it
+    if (centreHeld) {
+      let bestD = Infinity;
+      objs.forEach((ob, i) => { if (i === centreIdx) return; const d = fieldAt(fields.objectives[i], spawn[0], spawn[1]); if (d < bestD) { bestD = d; flankIdx = i; } });
+    }
 
     // shared focus target: weakest contact any of us can shoot, else nearest to squad centre
     let focus = null, focusScore = Infinity;

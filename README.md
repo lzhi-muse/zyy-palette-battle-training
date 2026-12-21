@@ -19,15 +19,21 @@ public ladder. Bot page: https://battle.training/bots/zyy-palette
   deadlocking each other; stuck detection with timed escape; squad-sticky objective
   and shared focus target; returns to spawn to resupply when out of ammo;
   friendly-fire lane hold.
-- v4 (current): stuck-history only while units can move (no deployment false-trigger
+- v4: stuck-history only while units can move (no deployment false-trigger
   that left the third hull spinning at spawn); escape cooldown and no escape inside
   the objective radius; holds still on a held objective; pushes across a contested
   centre when no enemy is visible; third hull takes the best flank objective first,
   then rejoins the squad.
 
+- v5 (current): conditional objective holding — once the centre is held, the main
+  force stays on it instead of leaving to chase a flank (the v4 bug that drew a set
+  it had won on kills: centre left empty while an enemy APC farmed a flank), and the
+  third hull guards the nearest flank. Unconditional holding tested worse and was
+  dropped; when the centre is not held, v5 plays the v4 logic.
+
 Local test (official simulator, Season 3 rules, vs the four house bots, both sides):
-v4 92.3% win rate over 400 games, versus 84.0% for v3 in the same test; head-to-head
-v4 beat v3 114-85-1 over 200 games.
+v5 92.8% win rate over 400 games, versus 92.3% for v4 in the same test; head-to-head
+v5 beat v4 107-73-20 over 200 games.
 
 ## Try it
 
