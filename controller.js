@@ -1,42 +1,33 @@
-// zyy-palette v12 — layered redesign (see failure-analysis-2026-12-23.md).
-//
-// Layer 0 CONFIG: all tunables in one place (values chosen by single-variable ablation,
-//   same seeds/opponents; negative items removed, not stacked).
-// Layer 1 INTEL: track enemy kinds seen -> classify comp (3MBT rush / missile mirror /
-//   recon drone+scout / artillery / engineer / APC / split) -> focus priority weights.
-// Layer 2 STRATEGY (state machine, committed, no flip-flop):
-//   CENTRE  both MBTs contest weight-4 centre together (split tested worse: 2v3 centre,
-//           flank 1-2/tick cannot offset centre 4/tick), missile close-kites 17-28.
-//   FLANK   centre held -> flank hull takes flank point (base income), recall on
-//           2+ enemies near centre sustained 40t (0/100t thresholds tested worse).
-//   ENDGAME lone missile: press/kite/point/drag/resupply by hp/ammo/score/time, 200t commit.
-//   Urban equal points: 3MBT, sticky split, never abandon far point.
-// Layer 3 TACTICS: shared focus (weakest + intel priority; per-unit facing override
-//   REMOVED - it spread damage), rear-arc flank, predictive support (mate <55% or
-//   <78% under 2+ foes, arrival gate), hurt-hull swap inside point, artillery dodge,
-//   missile shoot-and-scoot, wide 4.5-tile formation slots (less unit-blocking/lane
-//   block, crossfire), delay at spawn-side edge when outnumbered at centre.
-// Layer 4 UNIT CONTROL: Dijkstra distance fields (terrain+clearance), full-circle
-//   heading fan, stuck escape probes, no-progress blacklist, front-armor facing while
-//   holding, friendly-fire lane hold, lead aiming. (v3-v8 proven mechanics, kept.)
-// Comp: s3 2MBT+missile, urban 3MBT. Tested and REJECTED by ablation: drone/scout
-//   recon comps (17.5%), artillery comps (8-11% vs missile), APC base (5-11%),
-//   engineer (2%), guerrilla flank+remote (score math + sims), split opening.
-const CONFIG = {
-  slotRadius: 4.5,          // formation slot radius at objective (was 3.2; +win vs field)
-  slotRadiusHeld: 3.4,
-  missileBand: [17, 28],    // kite band (was 22-36; closer = more locks, +win)
-  missileStage: 10,         // staging distance behind objective when no contact
-  recallSustainTicks: 40,   // flank recall trigger sustain (0/100 tested worse)
-  flankLeaveTick: 900,      // flank hull leaves centre only after this + centre held
-  supportHp: 0.55, supportHpFocus: 0.78, supportFoes: 2, supportRange: 16,
-  swapHp: 0.38, rearDist: 5,
-  focusPriority: { artillery:-0.35, drone:-0.30, apc:-0.25, engineer:-0.20, missile:-0.15, scout:-0.10 },
-};
+// zyy-palette v10 CANDIDATE (LOCAL ONLY - not uploaded; v8 live, v9 candidate awaiting li)
+ // v10 = v9 (front armor + push into enemy-held objective) + situation branches:
+ //  rear: flank MBT, when a main hull engages the focus target, drives to 7 tiles behind
+ //    it (rear armor 4 vs front 20; shell 41 vs 25 dmg). s3 only (centre weight>=4):
+ //    in urban equal points leaving the far point loses the game (33% h2h ungated).
+ //  support: hurt teammate (<55%) with enemy within 16 tiles -> that enemy becomes our
+ //    target; if we cannot shoot it yet, drive to 11 tiles from it (fast support).
+ //    s3 only for the same urban reason.
+ //  swap: hurt hull (<38%) falls back INSIDE the objective, healthy mate fronts
+ //    (not retreat-to-spawn, which conceded the point at 40% in v6 tests).
+ //  dodge: step aside from incoming artillery landing within 4 tiles.
+ //  comp: draft by objective weights - s3 (centre w4): 2 MBT + 1 missile (cost 12);
+ //    urban: 3 MBT. Missile kites 22-36 band, stages 13 tiles behind objective toward
+ //    spawn when no contact, locks/fires focus, resupplies at spawn when empty.
+ // Ablation vs v9, s3 100g each (baseline mirror 46W): rear-only 65, support-only 55,
+ //  swap 46, cover-slot 43 (REJECTED - moving to forest/high slot inside objective),
+ //  facing-target 47, crossfire slots 47, dodge 46, finish-push 46. Rear dist 7 > 9 > 12.
+ // Validation: 3MBT v10 vs v9 s3 fresh 200g 69%; house400 s3 97.0% (v9 96.8%);
+ //  urban vs v9 200g 44% (many draws, mirror 42%); vs local missile bot 67%.
+ // Comp (s3, house200 / vs v9-3MBT 200g): 3MBT 98.0% / 58%; 2MBT+missile 94.5% / 64%;
+ //  2drone+2missile (missile bot) 65.5% / 41.5%. 2MBT+missile vs 3MBT-v10 200g 55%,
+ //  vs missile bot 79.5%. 2MBT+drone+missile = 14 > budget 12, illegal.
+ //  Urban 2MBT+missile vs v9 only 20% -> draft gate keeps 3MBT there.
+ // Flip-flops up vs v9 (s3 ~1.1/game, blocked ~6.5%) - price of rear/support movement,
+ //  win rate still strongly positive.
 const FP = 65536;
+const V10 = { rear:1, support:1, swap:1, cover:0, facing:0, cross:0, dodge:1, finish:0 };
 const FULL = 4096;
 
-let rules, map, side, hill, spawn, spawnTile, objPoints, fields, unitState, flankPhase, mainBadSince, mainHeldSince, costGrid, blacklist, lastFieldRecompute, seenEnemyKinds, strategy;
+let rules, map, side, hill, spawn, spawnTile, objPoints, fields, unitState, flankPhase, mainBadSince, mainHeldSince, costGrid, blacklist, lastFieldRecompute;
 
 function dist(ax, ay, bx, by) { return Math.hypot(bx - ax, by - ay); }
 function angleTo(ax, ay, bx, by) { return Math.round((Math.atan2(by - ay, bx - ax) / (2 * Math.PI)) * FULL) & (FULL - 1); }
@@ -50,6 +41,12 @@ function terrainAt(x,y){ const tx=Math.floor(x/FP),ty=Math.floor(y/FP); if(tx<0|
 function heightAt(x,y){ const tx=Math.max(0,Math.min(map.width-1,Math.floor(x/FP))),ty=Math.max(0,Math.min(map.height-1,Math.floor(y/FP))); return (map.heights&&map.heights[ty*map.width+tx])||0; }
 // expected MBT shell damage by target facing toward us: front 25 / side 35 / rear 41
 function facingDamage(u,c){ const d=Math.abs(angDiff(c.heading??0, angleTo(c.x,c.y,u.x,u.y))); return d<=683?25:(d>=2731?41:35); }
+function coverScore(x,y,enemy){ let sc=0; const t=terrainAt(x,y); if(t===1)sc+=3; if(t===5)sc-=1;
+  sc+=Math.min(3,heightAt(x,y)/40);
+  if(enemy){ const dx=enemy.x-x,dy=enemy.y-y,L=Math.hypot(dx,dy)||1;
+    for(const r of [1.5,2.5]) if(!passable(x+dx/L*FP*r,y+dy/L*FP*r)) sc+=2.5; }
+  return sc; }
+
 // Dijkstra from a goal tile; cost = terrain slowness + clearance penalty beside impassable tiles,
 // so routes prefer street centres / ford middles over wall-hugging lines that snag hull corners.
 function distanceField(gx, gy) {
@@ -152,7 +149,7 @@ globalThis.controller = {
     objPoints = (h.objectives || []).map(o => [o.x, o.y]);
     recomputeFields();
     unitState = new Map(); flankPhase = "flank"; mainBadSince = -1; mainHeldSince = -1;
-    blacklist = new Set(); lastFieldRecompute = -9999; seenEnemyKinds = new Set(); strategy = "CENTRE";
+    blacklist = new Set(); lastFieldRecompute = -9999;
   },
 
   tick(o) {
@@ -199,14 +196,13 @@ globalThis.controller = {
     // and main, arriving at neither (s3 seed 1401181143: 20 flip-flops). Enter help
     // only after main is contested/enemy-held for 100 ticks; leave help only after
     // main is held for 200 ticks.
-    const nearMain = mainIdx>=0 ? o.contacts.filter(c=>dist(c.x,c.y,objs[mainIdx].x,objs[mainIdx].y)<FP*20).length : 0;
-    const mainBad = mainIdx >= 0 && (!mainHeld
-      && (objs[mainIdx].state === "contested" || (objs[mainIdx].owner !== null && objs[mainIdx].owner !== side)) || nearMain>=2);
+    const mainBad = mainIdx >= 0 && !mainHeld
+      && (objs[mainIdx].state === "contested" || (objs[mainIdx].owner !== null && objs[mainIdx].owner !== side));
     if (mainBad) { if (mainBadSince < 0) mainBadSince = o.tick; } else mainBadSince = -1;
     if (mainHeld) { if (mainHeldSince < 0) mainHeldSince = o.tick; } else mainHeldSince = -1;
-    if (flankPhase === "flank" && flankIdx >= 0
+    if (flankPhase === "flank" && flankHeld && flankIdx >= 0
         && objs[mainIdx].weight > objs[flankIdx].weight
-        && mainBadSince >= 0 && o.tick - mainBadSince >= CONFIG.recallSustainTicks) flankPhase = "help";
+        && mainBadSince >= 0 && o.tick - mainBadSince >= 100) flankPhase = "help";
     else if (flankPhase === "help" && (flankIdx < 0
         || (mainHeldSince >= 0 && o.tick - mainHeldSince >= 200))) flankPhase = "flank";
 
@@ -232,14 +228,10 @@ globalThis.controller = {
     let focus = null, focusScore = Infinity;
     for (const c of o.contacts) {
       const inRange = alive.some(u => dist(u.x, u.y, c.x, c.y) <= (rules.units[u.kind].gun.maxRange || 0));
-      const prio=CONFIG.focusPriority[c.kind]||0;
-      const s = inRange ? c.hpFrac/FP + prio + dist(cx, cy, c.x, c.y)/FP/60 : FP * 2 + dist(cx, cy, c.x, c.y) / FP;
+      const s = inRange ? c.hpFrac : FP * 2 + dist(cx, cy, c.x, c.y) / FP;
       if (s < focusScore) { focusScore = s; focus = c; }
     }
 
-    for (const c of o.contacts) seenEnemyKinds.add(c.kind);
-    strategy = (alive.length===1 && alive[0].kind==="missile") ? "ENDGAME"
-      : (flankPhase==="flank" && mainHeld && o.tick>CONFIG.flankLeaveTick) ? "FLANK" : "CENTRE";
     const units = [];
     alive.forEach((u, idx) => {
       const spec = rules.units[u.kind];
@@ -248,16 +240,20 @@ globalThis.controller = {
       if (!st) { st = { hist: [], escapeUntil: -1, escapeHeading: -1, blockedRun: 0, escapeCooldownUntil: -1, role: "main", progress: null }; unitState.set(u.id, st); }
 
       let target = focus;
-      // focus discipline: shared target only (facing override removed, spread damage)
+      // v10 facing: prefer a contact exposing side/rear to THIS hull (expected damage),
+      // but only among contacts in our range and not much healthier than focus.
+      if (V10.facing && o.contacts.length>1) {
+        let bs=Infinity;
+        for (const c of o.contacts) { const d=dist(u.x,u.y,c.x,c.y); if(d>spec.gun.maxRange) continue;
+          const sc=c.hpFrac*1.6-(facingDamage(u,c)-25)/28+d/FP/90;
+          if(sc<bs){bs=sc;target=c;} }
+      }
       // v10 support: teammate hurt and an enemy is close to them -> that enemy is our
       // target (support fire), whoever it is. Fast support, not flank recall to a point.
       let supportContact=null, supportMate=null;
-      if ( mainIdx>=0 && objs[mainIdx].weight>=4) for (const v of alive) { if(v.id===u.id) continue;
-        const foes=o.contacts.filter(c=>dist(v.x,v.y,c.x,c.y)<FP*16);
-        const hpF=v.hp/v.maxHp;
-        if(dist(u.x,u.y,v.x,v.y)>FP*36 && hpF<0.40) continue; // cannot arrive in time: keep point/trade instead
-        if(!foes.length || !(hpF<0.55 || (hpF<0.78 && foes.length>=2))) continue;
-        supportContact=foes[0]; supportMate=v; break; }
+      if (V10.support && mainIdx>=0 && objs[mainIdx].weight>=4) for (const v of alive) { if(v.id===u.id||v.hp/v.maxHp>=0.55) continue;
+        for (const c of o.contacts) if(dist(v.x,v.y,c.x,c.y)<FP*16){supportContact=c;supportMate=v;break;}
+        if(supportContact) break; }
       if (supportContact) target=supportContact;
       const best = target ? dist(u.x, u.y, target.x, target.y) : Infinity;
       let aim = target ? [target.x, target.y] : null;
@@ -274,7 +270,7 @@ globalThis.controller = {
       // when main is held (s3) or flank weight >= main weight (urban equal points).
       const splitOk = alive.length >= 3 || mainHeld || flankHeld
         || (flankIdx >= 0 && objs[flankIdx].weight >= objs[mainIdx].weight);
-      const myIdx = (st.role === "flank" && flankIdx >= 0 && flankPhase === "flank" && alive.length >= 2 && splitOk && (objs[mainIdx].weight<4 || (o.tick>CONFIG.flankLeaveTick && mainHeld)))
+      const myIdx = (st.role === "flank" && flankIdx >= 0 && flankPhase === "flank" && alive.length >= 2 && splitOk)
         ? flankIdx : goalIdx;
       st.myIdx = myIdx;
       // v8 inFight timeout: track shots + focus hp; long zero-damage freeze (e.g. firing
@@ -315,16 +311,13 @@ globalThis.controller = {
         else { field = fields.hill; goalPoint = hill; }
         if (fightBreak && st.fight.reposPoint) goalPoint = st.fight.reposPoint;
       }
-      if (u.kind === "artillery") { field = fields.spawn; directGoal = true;
-        if (target && best < FP*16) goalPoint=[u.x*2-target.x,u.y*2-target.y];
-        else if (myIdx>=0) { const ob=objs[myIdx]; const a=Math.atan2(spawn[1]-ob.y,spawn[0]-ob.x);
-          goalPoint=[Math.round(ob.x+Math.cos(a)*FP*26),Math.round(ob.y+Math.sin(a)*FP*26)]; } }
+      if (u.kind === "artillery") { field = null; goalPoint = target && best < spec.gun.minRange * 1.5 ? [u.x * 2 - target.x, u.y * 2 - target.y] : null; }
 
       // formation offset so the three hulls don't converge on one point and deadlock
       const slotAng = ((u.id % 3) / 3) * 2 * Math.PI + (side ? Math.PI : 0);
       const goalHeld = myIdx >= 0 && heldByUs(myIdx) && !fightBreak;
       const slotR = directGoal ? 0 : fightBreak && st.fight.reposPoint ? 0
-        : goalPoint && dist(u.x, u.y, goalPoint[0], goalPoint[1]) < FP * 14 ? FP * (goalHeld ? CONFIG.slotRadiusHeld : CONFIG.slotRadius) : FP * 1.6;
+        : goalPoint && dist(u.x, u.y, goalPoint[0], goalPoint[1]) < FP * 14 ? FP * (goalHeld ? (V10.cross?3.4:2.2) : 3.2) : FP * 1.6;
 
       // holding (v8, any held objective): inside our assigned objective and we own it ->
       // sit still (accuracy, no jitter, no in/out). Also: sole friendly occupant of ANY
@@ -346,47 +339,47 @@ globalThis.controller = {
       const hpFrac = u.hp/u.maxHp;
       const soleHolder = holding && myObj && !alive.some(v=>v.id!==u.id&&dist(v.x,v.y,myObj.x,myObj.y)<(myObj.radius||FP*5));
       // dodge artillery: incoming landing near us -> step aside (direct goal), keep in obj if possible
-      if ( o.incoming) for (const inc of o.incoming) {
+      if (V10.dodge && o.incoming) for (const inc of o.incoming) {
         if (dist(u.x,u.y,inc.x,inc.y)<FP*4) { const a=Math.atan2(u.y-inc.y,u.x-inc.x);
           goalPoint=[Math.round(u.x+Math.cos(a)*FP*5),Math.round(u.y+Math.sin(a)*FP*5)];
           field=field||fields.spawn; directGoal=true; holding=false; break; } }
       // swap: hurt hull falls back INSIDE the objective (not retreat=concede), healthy mate fronts
-      if ( hpFrac<0.38 && inMyObj && !soleHolder && target && !directGoal) {
+      if (V10.swap && hpFrac<0.38 && inMyObj && !soleHolder && target && !directGoal) {
         const a=Math.atan2(u.y-target.y,u.x-target.x), rr=(myObj.radius||FP*5)*0.62;
         const gx=myObj.x+Math.cos(a)*rr, gy=myObj.y+Math.sin(a)*rr;
         if (passable(gx,gy) && dist(u.x,u.y,gx,gy)>FP*2.2) { goalPoint=[Math.round(gx),Math.round(gy)]; directGoal=true; holding=false; }
       }
+      // cover: holding hull picks forest/high/covered slot inside objective
+      if (V10.cover && holding && myObj && !directGoal && (u.reload>25||!target)) {
+        let bestP=null,bestS=coverScore(u.x,u.y,target)+1.6;
+        for(let k=0;k<16;k++){ const a=k/16*2*Math.PI;
+          for(const rr of [0.35,0.65]){ const gx=myObj.x+Math.cos(a)*(myObj.radius||FP*5)*rr, gy=myObj.y+Math.sin(a)*(myObj.radius||FP*5)*rr;
+            if(!passable(gx,gy)) continue;
+            if(alive.some(v=>v.id!==u.id&&dist(v.x,v.y,gx,gy)<FP*3)) continue;
+            const sc=coverScore(gx,gy,target)-dist(u.x,u.y,gx,gy)/FP*0.22;
+            if(sc>bestS){bestS=sc;bestP=[Math.round(gx),Math.round(gy)];} } }
+        if(bestP){goalPoint=bestP;directGoal=true;holding=false;}
+      }
       // rear: flank hull, target engaged by a main hull in range -> drive to rear arc
       let rearGoal=false;
-      if ( mainIdx>=0 && flankIdx>=0 && objs[mainIdx].weight>=4 && target && alive.length>=2 && !soleHolder && !outOfAmmo) {
+      if (V10.rear && mainIdx>=0 && flankIdx>=0 && objs[mainIdx].weight>=4 && st.role==="flank" && target && alive.length>=2 && !soleHolder && !outOfAmmo) {
         const engaged=alive.some(v=>v.id!==u.id&&dist(v.x,v.y,target.x,target.y)<spec.gun.maxRange*0.85);
         const dT=dist(u.x,u.y,target.x,target.y);
         if (engaged && dT<spec.gun.maxRange*1.15 && facingDamage(u,target)<41) {
           const rad=((target.heading??0)/FULL)*2*Math.PI;
-          const gx=target.x-Math.cos(rad)*FP*5, gy=target.y-Math.sin(rad)*FP*5;
+          const gx=target.x-Math.cos(rad)*FP*7, gy=target.y-Math.sin(rad)*FP*7;
           if(passable(gx,gy)){goalPoint=[Math.round(gx),Math.round(gy)];field=field||fields.spawn;directGoal=true;rearGoal=true;holding=false;}
         }
       }
       // support move: hurt mate, we cannot shoot the attacker yet, not sole holder -> go to mate
-      if ( mainIdx>=0 && objs[mainIdx].weight>=4 && supportContact && supportMate && !soleHolder && !rearGoal
+      if (V10.support && mainIdx>=0 && objs[mainIdx].weight>=4 && supportContact && supportMate && !soleHolder && !rearGoal
           && dist(u.x,u.y,supportContact.x,supportContact.y)>spec.gun.maxRange*0.8) {
         const a=Math.atan2(u.y-supportContact.y,u.x-supportContact.x);
         goalPoint=[Math.round(supportContact.x+Math.cos(a)*FP*11),Math.round(supportContact.y+Math.sin(a)*FP*11)];
         field=field||fields.spawn; directGoal=true; holding=false;
       }
-      // v11 delay: outnumbered at centre while flank is away -> spawn-side edge, no frontal freeze
-      if (u.kind==="mbt" && mainIdx>=0 && objs[mainIdx].weight>=4 && st.role==="main" && target && !directGoal && !soleHolder) {
-        const foes=o.contacts.filter(c=>dist(c.x,c.y,objs[mainIdx].x,objs[mainIdx].y)<FP*22).length;
-        const mates=alive.filter(v=>v.kind==="mbt"&&dist(v.x,v.y,objs[mainIdx].x,objs[mainIdx].y)<FP*22).length;
-        if (foes>mates && dist(u.x,u.y,objs[mainIdx].x,objs[mainIdx].y)<FP*16) {
-          const a=Math.atan2(spawn[1]-objs[mainIdx].y,spawn[0]-objs[mainIdx].x);
-          const gx=objs[mainIdx].x+Math.cos(a)*(objs[mainIdx].radius||FP*5)*0.85;
-          const gy=objs[mainIdx].y+Math.sin(a)*(objs[mainIdx].radius||FP*5)*0.85;
-          if(passable(gx,gy)&&dist(u.x,u.y,gx,gy)>FP*2){goalPoint=[Math.round(gx),Math.round(gy)];directGoal=true;holding=false;}
-        }
-      }
       // finish: target nearly dead and we outnumber contacts -> close in, no freeze at range
-      const finishPush = target && target.hpFrac/FP<0.30 && alive.length>=2 && o.contacts.length<=alive.length-1;
+      const finishPush = V10.finish && target && target.hpFrac<0.30 && alive.length>=2 && o.contacts.length<=alive.length-1;
       if ((rearGoal||finishPush||(directGoal&&supportContact)) && inFight) { /* unfreeze below via wantsMove */ }
       st.v10Unfreeze = !!(rearGoal||finishPush||directGoal);
       // contested but no contact (forest LOS stalemate): push across centre toward enemy side
@@ -490,63 +483,8 @@ globalThis.controller = {
         order.throttle = FP;
       }
 
-      // v11 missile endgame: alone vs (usually) one tank. Decide by hp/ammo/score/time and
-      // COMMIT for 200 ticks (hesitation/flip-flop is the worst option). Sensor is 18 tiles,
-      // so a lock alone needs closing to ~16; MBT outranges/outruns us, so press only when
-      // the kill is actually on (shots needed <= ammo, <=2) or the score forces it.
-      let endGoal=null;
-      if (u.kind==="missile" && alive.length===1 && o.canMove && !escaping && mainIdx>=0) {
-        const remain=(rules.maxTicks||4800)-o.tick;
-        const lead=(o.score?o.score[side]-o.score[1-side]:0);
-        const eHp=target?target.hpFrac/FP:null;
-        const shots=eHp!==null?Math.max(1,Math.ceil(eHp*160/58)):99;
-        if (!st.endMode || o.tick>=st.endUntil) {
-          let mode;
-          if (u.ammo===0) mode=(remain>800&&lead>=-400)?"resupply":"point";
-          else if (target && shots<=u.ammo && shots===1) mode="press";
-          else if (target && shots<=u.ammo && shots===2 && (hpFrac>0.55||lead<0)) mode="press";
-          else if (lead>0 && remain<1000) mode="drag";
-          else if (lead<=0) mode="point";
-          else mode=target?"kite":"point";
-          st.endMode=mode; st.endUntil=o.tick+200;
-        }
-        const mode=st.endMode, ob=objs[mainIdx];
-        if (mode==="press" && target) {
-          const d=dist(u.x,u.y,target.x,target.y)/FP, a=Math.atan2(u.y-target.y,u.x-target.x);
-          // close to lock range; while reloading back off to 24 (kite), re-enter when ready
-          const want=(u.reload>60&&d<24)?24:16;
-          endGoal=[Math.round(target.x+Math.cos(a)*FP*want),Math.round(target.y+Math.sin(a)*FP*want)];
-        } else if (mode==="kite" && target) {
-          const d=dist(u.x,u.y,target.x,target.y)/FP, a=Math.atan2(u.y-target.y,u.x-target.x);
-          if (d<24||d>34) endGoal=[Math.round(target.x+Math.cos(a)*FP*29),Math.round(target.y+Math.sin(a)*FP*29)];
-          else endGoal=[u.x,u.y];
-        } else if (mode==="drag") {
-          // hold the flank point nearest spawn; if the tank closes in, fall back toward spawn
-          const fo=flankIdx>=0?objs[flankIdx]:ob;
-          endGoal=[fo.x,fo.y];
-          if (target && dist(u.x,u.y,target.x,target.y)<FP*22) endGoal=[Math.round(spawn[0]),Math.round(spawn[1])];
-        } else if (mode==="resupply") endGoal=[Math.round(spawn[0]),Math.round(spawn[1])];
-        else endGoal=[ob.x,ob.y]; // point: contest centre, stop their scoring, no staging outside
-        if (endGoal) {
-          if (dist(u.x,u.y,endGoal[0],endGoal[1])>FP*1.5) {
-            const want=angleTo(u.x,u.y,endGoal[0],endGoal[1]); const dd=angDiff(u.heading,want);
-            order.steer=Math.max(-FP,Math.min(FP,Math.round((dd/spec.turnRate)*FP)));
-            order.throttle=Math.abs(dd)>512?Math.round(FP*0.35):FP;
-          } else { order.throttle=0; order.steer=0; }
-        }
-      }
-      // v10 comp support: missile carrier kites in 22-36 band; v11 shoot-and-scoot after firing
-      if (u.kind==="missile" && o.canMove && !escaping && !endGoal) {
-        if (st.prevReload!==undefined && u.reload>st.prevReload+50 && target) {
-          const a=Math.atan2(u.y-target.y,u.x-target.x)+(u.id%2?Math.PI/2:-Math.PI/2);
-          st.scootUntil=o.tick+140; st.scootGoal=[Math.round(u.x+Math.cos(a)*FP*9),Math.round(u.y+Math.sin(a)*FP*9)];
-        }
-        st.prevReload=u.reload;
-        if (st.scootGoal && o.tick<=st.scootUntil && !outOfAmmo) {
-          const want=angleTo(u.x,u.y,st.scootGoal[0],st.scootGoal[1]); const dd=angDiff(u.heading,want);
-          order.steer=Math.max(-FP,Math.min(FP,Math.round((dd/spec.turnRate)*FP)));
-          order.throttle=dist(u.x,u.y,st.scootGoal[0],st.scootGoal[1])<FP*1.5?0:(Math.abs(dd)>512?Math.round(FP*0.35):FP);
-        } else
+      // v10 comp support: missile carrier kites in 24-36 band, drone orbits focus
+      if (u.kind==="missile" && o.canMove && !escaping) {
         if (outOfAmmo) { /* field=spawn already */ }
         else if (!target && myObj) { const a=Math.atan2(spawn[1]-myObj.y,spawn[0]-myObj.x);
           const gx=myObj.x+Math.cos(a)*FP*13, gy=myObj.y+Math.sin(a)*FP*13;
@@ -554,8 +492,8 @@ globalThis.controller = {
             order.steer=Math.max(-FP,Math.min(FP,Math.round((dd/spec.turnRate)*FP)));
             order.throttle=Math.abs(dd)>512?Math.round(FP*0.35):FP; } else {order.throttle=0;order.steer=0;} }
         else if (target) { const d=dist(u.x,u.y,target.x,target.y)/FP;
-          if (d>CONFIG.missileBand[1]||d<CONFIG.missileBand[0]){ const a=Math.atan2(u.y-target.y,u.x-target.x);
-            goalPoint=[Math.round(target.x+Math.cos(a)*FP*23),Math.round(target.y+Math.sin(a)*FP*23)];
+          if (d>36||d<22){ const a=Math.atan2(u.y-target.y,u.x-target.x);
+            goalPoint=[Math.round(target.x+Math.cos(a)*FP*31),Math.round(target.y+Math.sin(a)*FP*31)];
             field=fields.spawn; directGoal=true; holding=false; st.v10Unfreeze=true;
             const want=angleTo(u.x,u.y,goalPoint[0],goalPoint[1]); const dd=angDiff(u.heading,want);
             order.steer=Math.max(-FP,Math.min(FP,Math.round((dd/spec.turnRate)*FP)));
@@ -592,17 +530,9 @@ globalThis.controller = {
             if (t > 0.05 && t < 0.95 && Math.hypot(vx - tx * t, vy - ty * t) < FP * 1.1) { laneBlocked = true; break; }
           }
           if (u.reload === 0 && aimed && best <= spec.gun.maxRange && !laneBlocked) { order.fire = true; if (st.fight) st.fight.shots++; }
-        } else if (u.reload === 0) { // artillery: bombard objective if 2+ holders, else target
-          const ob=myObj; const near=ob?o.contacts.filter(c=>dist(c.x,c.y,ob.x,ob.y)<FP*7).length:0;
-          const aimP=(ob&&near>=2)?[ob.x,ob.y]:[target.x,target.y];
-          const dd=dist(u.x,u.y,aimP[0],aimP[1]);
-          if (dd>=spec.gun.minRange&&dd<=spec.gun.maxRange){order.fire=aimP;if(st.fight)st.fight.shots++;}
+        } else if (u.reload === 0 && best >= spec.gun.minRange && best <= spec.gun.maxRange) {
+          order.fire = [target.x, target.y]; if (st.fight) st.fight.shots++;
         }
-      }
-      if (u.kind==="engineer" && o.canMove) {
-        const foeNear=o.contacts.some(c=>dist(u.x,u.y,c.x,c.y)<FP*13);
-        if (foeNear && u.hp/u.maxHp<0.65 && u.charges && u.charges.smoke>0 && o.tick>(st.smokeAt||0)) { order.ability="smoke"; st.smokeAt=o.tick+300; }
-        else if (holding && u.charges && u.charges.mine>0 && o.tick>(st.mineAt||0)) { order.ability="mine"; st.mineAt=o.tick+600; }
       }
       units.push(order);
     });
